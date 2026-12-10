@@ -331,69 +331,13 @@
 
         photoModal.find('.photo-modal-close').on('click', closePhotoModal);
 
-        // "Ambil foto" must never be a dead end. Ways it can fail here: no
-        // camera on the device, an insecure origin, or a WebView that swallows
-        // input.click(). In every case the same button opens the gallery,
-        // because a photo still has to get attached.
         const notifyPhoto = (message) => {
             window.showAppToast?.('info', message);
         };
 
-        // A picker that opens blurs the window; a swallowed click does nothing
-        // at all. Only the latter counts as dead, so an open camera is never
-        // interrupted.
-        const watchForDeadPicker = (input, onDead) => {
-            let opened = false;
-            let timer = null;
-            const markOpened = () => { opened = true; };
-            const settle = () => {
-                clearTimeout(timer);
-                window.removeEventListener('blur', markOpened);
-            };
-            timer = setTimeout(() => {
-                window.removeEventListener('blur', markOpened);
-                if (!opened && input.files.length === 0) onDead();
-            }, 1800);
-            window.addEventListener('blur', markOpened);
-            input.addEventListener('change', settle, { once: true });
-            input.addEventListener('cancel', settle, { once: true });
-        };
-
-        // Last resort: when even the gallery tap is swallowed, stop hiding the
-        // control and let the person tap the native file input itself.
-        const revealNativePicker = (galleryInput) => {
-            notifyPhoto('Pemilih berkas diblokir peramban ini. Ketuk tombol di bawah untuk memilih foto.');
-            galleryInput.removeClass('hidden').attr('aria-label', 'Pilih foto');
-        };
-
-        const openGalleryInstead = (input) => {
-            const row = $(input).data('photo-row');
-            const gallery = row?.find('.photo-gallery')[0];
-            if (!gallery) return;
-            // A retake that falls back must still replace the photo it was
-            // opened for, so carry the marker over to the gallery input.
-            $(gallery).data('editing-photo', $(input).data('editing-photo'));
-            notifyPhoto('Kamera tidak dapat dibuka, memilih foto dari galeri.');
-            watchForDeadPicker(gallery, () => revealNativePicker($(gallery)));
-            gallery.click();
-        };
-
-        // false = this device reports no camera, null = unknown, keep trying.
-        const cameraLooksAvailable = async () => {
-            if (!navigator.mediaDevices?.enumerateDevices) return null;
-            try {
-                const devices = await navigator.mediaDevices.enumerateDevices();
-                return devices.some((device) => device.kind === 'videoinput');
-            } catch (error) {
-                return null;
-            }
-        };
-
-        // Probed once at load. The check must NOT sit between the tap and
-        // input.click(): an await there breaks the user-gesture chain and
-        // strict WebViews then refuse the click outright.
-        let cameraStatus = null;
-        cameraLooksAvailable().then((value) => { cameraStatus = value; });
+        // Do not probe camera availability or use a timeout fallback here:
+        // browsers may hide cameras until permission is granted, and a fallback
+        // can redirect a valid camera tap to the gallery.
 
         photoModal.find('.photo-modal-camera').on('click', function () {
             const row = photoModal.data('row');
@@ -405,12 +349,6 @@
             if (row) $(input).data('photo-row', row);
             closePhotoModal();
 
-            if (cameraStatus === false) {
-                openGalleryInstead(input);
-                return;
-            }
-
-            watchForDeadPicker(input, () => openGalleryInstead(input));
             // Reset the picker so mobile browsers reopen the camera on every tap.
             input.value = '';
             input.click();
