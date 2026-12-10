@@ -411,6 +411,8 @@
             }
 
             watchForDeadPicker(input, () => openGalleryInstead(input));
+            // Reset the picker so mobile browsers reopen the camera on every tap.
+            input.value = '';
             input.click();
         });
 
@@ -421,6 +423,8 @@
             if (input) {
                 $(input).data('editing-photo', editingPhoto);
                 closePhotoModal();
+                // Reset the picker so selecting the same source again still fires change.
+                input.value = '';
                 input.click();
             }
         });
