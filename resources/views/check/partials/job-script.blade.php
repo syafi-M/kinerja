@@ -116,6 +116,11 @@
                 row.find('.photo-names').text(staged.map((file) => file.name).join(', '));
             };
 
+            const revokePreview = (item) => {
+                const url = item?.find('img').attr('src');
+                if (url?.startsWith('blob:')) URL.revokeObjectURL(url);
+            };
+
             const updatePhotos = function (files) {
                 const activeRow = this instanceof HTMLElement ? $(this) : this;
                 const input = activeRow.find('.photo-input')[0];
@@ -128,6 +133,7 @@
                     const stagedItems = activeRow.find('.photo-preview .photo-item[data-staged]');
                     const position = stagedItems.index(editingPhoto);
                     if (position > -1) staged.splice(position, 1);
+                    revokePreview(editingPhoto);
                     editingPhoto.find('.existing-image').remove();
                     editingPhoto.remove();
                     $(input).removeData('editing-photo');
@@ -154,7 +160,9 @@
                 activeRow.find('.photo-placeholder').addClass('hidden');
                 accepted.forEach((file) => {
                     const item = $('<div class="photo-item group relative" data-staged="1"></div>');
-                    item.append($('<img class="h-full w-full rounded-lg object-cover ring-1 ring-slate-200">').attr({ src: URL.createObjectURL(file), alt: `Preview ${file.name}` }));
+                    const previewUrl = URL.createObjectURL(file);
+                    item.data('preview-url', previewUrl);
+                    item.append($('<img class="h-full w-full rounded-lg object-cover ring-1 ring-slate-200">').attr({ src: previewUrl, alt: `Preview ${file.name}` }));
                     item.append('<button type="button" class="photo-delete absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-red-500 text-white shadow-md" aria-label="Hapus foto"><i class="ri-close-line"></i></button>');
                     item.append('<button type="button" class="photo-edit absolute bottom-2 right-2 flex h-8 w-8 items-center justify-center rounded-full bg-amber-500 text-white shadow-md" aria-label="Edit foto"><i class="ri-pencil-line"></i></button>');
                     preview.append(item);
@@ -184,6 +192,7 @@
                     row.data('photo-files', staged);
                     rebuildFileInput(row);
                 }
+                revokePreview(item);
                 item.remove();
                 const preview = row.find('.photo-preview');
                 row.find('.photo-placeholder').toggleClass('hidden', preview.children().length > 0);
@@ -197,7 +206,11 @@
                 openPhotoModal(row, row.find('.photo-camera')[0], row.find('.photo-gallery')[0]);
             });
             row.find('.remove-job').on('click', function () {
-                if (jobs.find('.job-row').length > 1) { row.remove(); renumber(); }
+                if (jobs.find('.job-row').length > 1) {
+                    row.find('.photo-preview .photo-item[data-staged]').each(function () { revokePreview($(this)); });
+                    row.remove();
+                    renumber();
+                }
             });
             const manualName = row.find('.manual-name').val();
             const isWorkOrderRow = Number(row.find('.original-index').val()) >= 1;

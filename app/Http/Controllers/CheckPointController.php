@@ -289,7 +289,11 @@ class CheckPointController extends Controller
         abort_if($data['chunk'] >= $data['total'], 422, 'Chunk tidak valid.');
 
         $directory = 'checkpoint-chunks/' . Auth::id() . '/' . $data['upload_id'];
-        Storage::disk('local')->putFileAs($directory, $request->file('file'), $data['chunk'] . '.part');
+        $disk = Storage::disk('local');
+        $disk->putFileAs($directory, $request->file('file'), $data['chunk'] . '.part');
+        $disk->put($directory . '/manifest.json', json_encode([
+            'total' => $data['total'],
+        ], JSON_THROW_ON_ERROR));
 
         return response()->json(['ok' => true]);
     }
@@ -299,11 +303,19 @@ class CheckPointController extends Controller
         $data = $request->validate(['upload_id' => ['required', 'uuid']]);
         $directory = 'checkpoint-chunks/' . Auth::id() . '/' . $data['upload_id'];
         $disk = Storage::disk('local');
+        $manifestPath = $directory . '/manifest.json';
+        abort_unless($disk->exists($manifestPath), 422, 'Upload tidak ditemukan.');
+        $manifest = json_decode($disk->get($manifestPath), true);
+        $total = (int) ($manifest['total'] ?? 0);
+        abort_if($total < 1, 422, 'Upload tidak valid.');
+
         $parts = collect($disk->files($directory))
             ->filter(fn(string $path): bool => preg_match('/\\/\\d+\\.part$/', str_replace('\\', '/', $path)) === 1)
             ->sortBy(fn(string $path): int => (int) pathinfo($path, PATHINFO_FILENAME))
             ->values();
-        abort_if($parts->isEmpty(), 422, 'Upload tidak ditemukan.');
+        $indexes = $parts->map(fn(string $path): int => (int) pathinfo($path, PATHINFO_FILENAME))->values()->all();
+        abort_unless($indexes === range(0, $total - 1), 422, 'Upload belum lengkap.');
+        abort_if($parts->sum(fn(string $path): int => $disk->size($path)) > CheckPointSyncService::MAX_UPLOAD_BYTES, 422, 'Ukuran foto maksimal 20 MB.');
 
         $token = (string) \Illuminate\Support\Str::uuid();
         $assembled = storage_path('app/checkpoint-complete/' . Auth::id() . '/' . $token . '.upload');
