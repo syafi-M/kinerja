@@ -434,8 +434,11 @@
             bind(row);
             renumber();
         });
+        let checkpointUploadInProgress = false;
         $('#form-cp').on('submit', async function (event) {
             event.preventDefault();
+            if (checkpointUploadInProgress) return;
+            checkpointUploadInProgress = true;
             const form = this;
             if (!document.getElementById('checkpoint-upload-modal')) {
                 document.body.insertAdjacentHTML('beforeend', `<div id="checkpoint-upload-modal" class="fixed inset-0 z-[10000] flex items-center justify-center bg-slate-950/65 p-4" role="dialog" aria-modal="true" aria-labelledby="checkpoint-upload-title"><div class="w-full max-w-md overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg"><div class="h-1 bg-slate-100"><div id="checkpoint-upload-line" class="h-full w-0 bg-sky-600 transition-[width] duration-200 ease-out"></div></div><div class="p-6"><div class="flex items-start gap-3"><i class="ri-upload-2-line mt-0.5 text-xl text-sky-600"></i><div><h2 id="checkpoint-upload-title" class="text-lg font-bold text-slate-900">Mengunggah foto</h2><p class="mt-1 text-sm leading-5 text-slate-500">Jangan meninggalkan halaman sampai upload selesai.</p></div></div><div class="mt-6 flex items-end justify-between"><p id="checkpoint-upload-status" class="text-sm font-semibold text-slate-800">Menyiapkan...</p><p id="checkpoint-upload-percent" class="text-xl font-bold tabular-nums text-sky-600">0%</p></div><div class="mt-2 h-2 overflow-hidden rounded-sm bg-slate-100"><div id="checkpoint-upload-progress" class="h-full w-0 rounded-sm bg-sky-600 transition-[width] duration-200 ease-out"></div></div><p class="mt-4 text-xs text-slate-500">Jangan tutup atau refresh halaman.</p></div></div></div>`);
@@ -457,18 +460,58 @@
             });
             const totalBytes = uploads.reduce((total, upload) => total + upload.file.size, 0);
             if (totalBytes > 20 * 1024 * 1024) {
+                leaving = false;
+                window.removeEventListener('beforeunload', warnLeaving);
+                modal.remove();
                 window.showAppToast?.('error', 'Total ukuran foto maksimal 20 MB per simpan.');
                 return;
             }
             const button = $('#submit-job').prop('disabled', true).text('Mengunggah foto...');
             const csrf = document.querySelector('meta[name="csrf-token"]')?.content || form.querySelector('[name="_token"]').value;
             const chunkSize = 1024 * 1024;
+            const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+            const generateUploadId = () => {
+                if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
+                if (!globalThis.crypto?.getRandomValues) throw new Error('Browser tidak mendukung upload aman. Gunakan HTTPS dan browser terbaru.');
+                const bytes = new Uint8Array(16);
+                crypto.getRandomValues(bytes);
+                bytes[6] = (bytes[6] & 0x0f) | 0x40;
+                bytes[8] = (bytes[8] & 0x3f) | 0x80;
+                const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+                return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+            };
+            const uploadRequest = async (url, body) => {
+                for (let attempt = 1; attempt <= 3; attempt++) {
+                    const controller = new AbortController();
+                    const timeout = setTimeout(() => controller.abort(), 30000);
+                    try {
+                        const response = await fetch(url, { method: 'POST', body, credentials: 'same-origin', signal: controller.signal, headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' } });
+                        if (response.ok) return response;
+                        let message = `Upload gagal (HTTP ${response.status})`;
+                        try {
+                            const payload = await response.clone().json();
+                            message = payload.message || message;
+                        } catch (_) {
+                            // Gunakan pesan status jika respons bukan JSON.
+                        }
+                        const error = new Error(message);
+                        error.status = response.status;
+                        throw error;
+                    } catch (error) {
+                        const retryable = !error.status || error.status === 408 || error.status === 429 || error.status >= 500;
+                        if (!retryable || attempt === 3) throw error;
+                        await sleep(1000 * 2 ** (attempt - 1));
+                    } finally {
+                        clearTimeout(timeout);
+                    }
+                }
+            };
             try {
                 const totalChunks = uploads.reduce((sum, { file }) => sum + Math.ceil(file.size / chunkSize), 0);
                 let completedChunks = 0;
                 status.textContent = `Menyiapkan ${uploads.length} foto...`;
                 for (const [fileIndex, { file, input }] of uploads.entries()) {
-                    const uploadId = crypto.randomUUID();
+                    const uploadId = generateUploadId();
                     const total = Math.ceil(file.size / chunkSize);
                     const row = $(input).closest('.job-row');
                     const rowIndex = row.attr('data-stable-index') || '0';
@@ -477,8 +520,7 @@
                         const body = new FormData();
                         body.append('_token', csrf); body.append('upload_id', uploadId); body.append('chunk', i); body.append('total', total);
                         body.append('file', file.slice(i * chunkSize, Math.min(file.size, (i + 1) * chunkSize)), file.name);
-                        const response = await fetch('{{ route('checkpoint-upload.chunk') }}', { method: 'POST', body });
-                        if (!response.ok) throw new Error('Chunk upload gagal');
+                        await uploadRequest('{{ route('checkpoint-upload.chunk') }}', body);
                         completedChunks++;
                         const value = Math.round(completedChunks / totalChunks * 100);
                         progress.style.width = `${value}%`;
@@ -486,9 +528,7 @@
                         percent.textContent = `${value}%`;
                     }
                     const complete = new FormData(); complete.append('_token', csrf); complete.append('upload_id', uploadId);
-                    const response = await fetch('{{ route('checkpoint-upload.complete') }}', { method: 'POST', body: complete });
-                    if (!response.ok) throw new Error('Assembly foto gagal');
-                    const token = (await response.json()).token;
+                    const token = (await (await uploadRequest('{{ route('checkpoint-upload.complete') }}', complete)).json()).token;
                     const hidden = document.createElement('input'); hidden.type = 'hidden'; hidden.name = `img_token[${rowIndex}][]`; hidden.value = token; form.appendChild(hidden);
                 }
                 form.querySelectorAll('input[type="file"]').forEach((input) => {
@@ -502,6 +542,7 @@
                 leaving = false;
                 window.removeEventListener('beforeunload', warnLeaving);
                 modal.remove();
+                checkpointUploadInProgress = false;
                 button.prop('disabled', false).text('Simpan pekerjaan');
                 window.showAppToast?.('error', error.message || 'Upload foto gagal.');
             }
