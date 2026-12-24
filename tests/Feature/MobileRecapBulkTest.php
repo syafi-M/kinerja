@@ -25,6 +25,7 @@ class MobileRecapBulkTest extends TestCase
         ]]);
         DB::purge('mysql');
         Notification::fake();
+        DB::statement('CREATE TABLE divisis (id INTEGER PRIMARY KEY, jabatan_id INTEGER)');
         DB::statement('CREATE TABLE jabatans (id INTEGER PRIMARY KEY, code_jabatan TEXT, type_jabatan TEXT)');
         DB::statement('CREATE TABLE users (id INTEGER PRIMARY KEY, nama_lengkap TEXT, jabatan_id INTEGER, devisi_id INTEGER, kerjasama_id INTEGER, role_id INTEGER, status_id INTEGER, deleted_at TEXT)');
         DB::statement('CREATE TABLE rekap_due_date_settings (id INTEGER PRIMARY KEY, due_date TEXT, created_at TEXT)');
@@ -47,6 +48,113 @@ class MobileRecapBulkTest extends TestCase
         $request = Request::create('/', 'POST', $data);
         $request->setUserResolver(fn () => $this->leader);
         return $request;
+    }
+
+    private function supervisor(): void
+    {
+        config(['client_area' => [['utara', 'tengah']]]);
+        DB::statement('CREATE TABLE clients (id INTEGER PRIMARY KEY, name TEXT, kabupaten TEXT)');
+        DB::statement('CREATE TABLE kerjasamas (id INTEGER PRIMARY KEY, client_id INTEGER)');
+        DB::statement("INSERT INTO clients VALUES (1,'A','utara'),(2,'B','tengah'),(3,'C','selatan'),(4,'D','utara')");
+        DB::statement('INSERT INTO kerjasamas VALUES (1,1),(2,2),(3,3),(4,4)');
+        DB::statement("INSERT INTO jabatans VALUES (20,'SPV-W','CS'),(35,'SPV-W','SCR')");
+        DB::statement("ALTER TABLE jabatans ADD COLUMN name_jabatan TEXT");
+        DB::statement("INSERT INTO users VALUES (4,'SPV-W',20,26,1,1,1,NULL),(5,'Outside',10,9,3,1,1,NULL),(6,'Admin',10,9,2,2,1,NULL)");
+        DB::table('users')->where('id',1)->update(['jabatan_id'=>11]);
+        $this->leader = User::findOrFail(4);
+    }
+
+    public function test_marketing_review_excludes_own_client_drafts_and_cleaning_service(): void
+    {
+        $this->supervisor();
+        DB::table('users')->where('id', 4)->update(['jabatan_id' => 4]);
+        $this->leader = User::findOrFail(4);
+        DB::table('users')->where('id', 2)->update(['jabatan_id' => 8]);
+        DB::table('overtimes')->where('id', 22)->update(['status' => 'Di Ajukan']);
+        foreach ([[31, 2, 'pending'], [32, 5, 'Di Ajukan'], [33, 1, 'Di Ajukan']] as [$id, $user, $status]) {
+            DB::table('overtimes')->insert(['id' => $id, 'user_id' => $user, 'status' => $status]);
+        }
+        $options = $this->controller->overview($this->input())->getData(true);
+        $this->assertTrue($options['review']);
+        $this->assertSame([2, 3, 4], array_column($options['clients'], 'id'));
+        $request = $this->input(['client_id' => 2, 'status' => 'Di Setujui']);
+        $rows = $this->controller->index($this->input(['client_id' => 2]), 'lembur')->getData(true);
+        $this->assertSame([22], array_column($rows['items'], 'id'));
+        $this->assertSame([], $this->controller->index($this->input(['client_id' => 3]), 'lembur')->getData(true)['items']);
+        $this->controller->decision($request, 'lembur', 22);
+        $this->assertSame('Di Setujui', DB::table('overtimes')->where('id', 22)->value('status'));
+        foreach ([22, 31, 32, 33] as $id) {
+            try {
+                $this->controller->decision($request, 'lembur', $id);
+                $this->fail('Unexpected decision');
+            } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+                $this->assertSame(409, $e->getStatusCode());
+            }
+        }
+    }
+
+    public function test_spvw_token_can_create_and_edit_only_for_selected_client(): void
+    {
+        $this->supervisor();
+        (require database_path('migrations/2019_12_14_000001_create_personal_access_tokens_table.php'))->up();
+        foreach (['created_at', 'desc', 'type_overtime', 'created_by_user_id'] as $column) {
+            DB::statement("ALTER TABLE overtimes ADD COLUMN $column TEXT");
+        }
+        $this->withToken($this->leader->createToken('test', ['employee'])->plainTextToken);
+        $path = '/api/mobile/v1/leader-cs/recap';
+        $this->getJson($path)->assertOk()->assertJsonCount(2, 'clients');
+        $this->getJson($path.'?client_id=3')->assertForbidden();
+        $this->getJson($path.'/lembur')->assertUnprocessable();
+        $draft = ['client_id' => 2, 'user_id' => 2, 'date_overtime' => '2026-12-20',
+            'desc' => 'Tes', 'type_overtime' => 'shift'];
+        $this->postJson($path.'/lembur', ['user_id' => 4] + $draft)->assertForbidden();
+        $id = $this->postJson($path.'/lembur', $draft)->assertCreated()->json('item.id');
+        $row = $path.'/lembur/'.$id;
+        $this->postJson($row, ['client_id' => 1] + $draft)->assertNotFound();
+        $this->postJson($row, ['desc' => 'Revisi'] + $draft)->assertOk()->assertJsonPath('item.desc', 'Revisi');
+        $this->postJson($row.'/submit', ['client_id' => 1])->assertNotFound();
+        $this->deleteJson($row, ['client_id' => 2])->assertOk();
+        $this->assertDatabaseMissing('overtimes', ['id' => $id]);
+    }
+
+    public function test_spvw_clients_and_bulk_are_scoped_by_region_position_and_selected_client(): void
+    {
+        $this->supervisor();
+        $overview = $this->controller->overview($this->input())->getData(true);
+        $this->assertSame([1, 2], array_column($overview['clients'], 'id'));
+        $this->assertArrayNotHasKey('employees', $overview);
+        $own = $this->controller->overview($this->input(['client_id'=>1]))->getData(true);
+        $this->assertSame([4], array_column($own['employees'], 'id'));
+        $selected = $this->controller->overview($this->input(['client_id'=>2]))->getData(true);
+        $this->assertSame([2], array_column($selected['employees'], 'id'));
+        $this->assertEqualsCanonicalizing([10,20], array_column($selected['positions'], 'id'));
+        $bulk = $this->controller->index($this->input(['client_id'=>2]), 'lembur')->getData(true)['bulk'];
+        $this->assertSame(1, $bulk['count']);
+        $this->controller->submitAll($this->input(['client_id'=>2] + $bulk), 'lembur');
+        $this->assertSame('Di Ajukan', DB::table('overtimes')->where('id',22)->value('status'));
+        Notification::assertNothingSent();
+    }
+
+    public function test_spvw_cannot_use_outside_client_or_edit_another_clients_record(): void
+    {
+        $this->supervisor();
+        foreach ([3,4] as $id) {
+            try {
+                $this->controller->overview($this->input(['client_id'=>$id]));
+                $this->fail('Mitra di luar cakupan');
+            } catch (HttpException $error) {
+                $this->assertSame(403, $error->getStatusCode());
+            }
+        }
+        $this->expectException(\Illuminate\Database\Eloquent\ModelNotFoundException::class);
+        $this->controller->delete($this->input(['client_id'=>1]), 'lembur', 22);
+    }
+
+    public function test_spvw_history_requires_a_selected_client(): void
+    {
+        $this->supervisor();
+        $this->expectException(\Illuminate\Validation\ValidationException::class);
+        $this->controller->index($this->input(), 'lembur');
     }
 
     public function test_bulk_scopes_all_pages_to_current_team_and_month_and_rejects_replays(): void
