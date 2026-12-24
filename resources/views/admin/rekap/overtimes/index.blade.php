@@ -53,6 +53,8 @@
                             <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                                 Keterangan</th>
                             <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                                Foto Bukti</th>
+                            <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                                 Status</th>
                             <th
                                 class="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">
@@ -300,11 +302,9 @@
             </td>
             <td class="px-6 py-4 text-sm text-gray-600">
                 <span class="font-semibold text-indigo-600">${item.desc || '-'}</span>
-                ${item.foto_bukti ? `
-                    <a href="/storage/${item.foto_bukti}" target="_blank" rel="noopener"
-                        class="inline-flex items-center gap-1 mt-1 text-xs font-semibold text-sky-700 hover:underline">
-                        <i class="ri-image-line"></i> Lihat Foto Bukti
-                    </a>` : ''}
+            </td>
+            <td class="px-6 py-4 whitespace-nowrap text-sm">
+                ${item.foto_bukti ? `<a href="/storage/${encodeURI(item.foto_bukti)}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 font-semibold text-sky-700 hover:underline"><i class="ri-image-line"></i>Lihat Foto</a>` : '<span class="text-gray-400">-</span>'}
             </td>
             <td class="px-6 py-4 whitespace-nowrap text-sm">${statusBadge}</td>
             <td class="px-6 py-4 whitespace-nowrap text-sm text-center">
